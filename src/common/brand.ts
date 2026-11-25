@@ -20,3 +20,13 @@ export function logoPath(): string | null {
   const p = resolve(process.env.ORG_LOGO ?? 'assets/umira-logo.png');
   return existsSync(p) ? p : null;
 }
+
+/**
+ * Kop surat resmi (header kiri, header kanan, footer selebar halaman) dari folder ORG_LETTERHEAD
+ * (default assets/kop: header-left.png, header-right.png, footer.png). Null bila tidak lengkap → kop sederhana.
+ */
+export function letterhead(): { left: string; right: string; footer: string } | null {
+  const dir = resolve(process.env.ORG_LETTERHEAD ?? 'assets/kop');
+  const files = { left: resolve(dir, 'header-left.png'), right: resolve(dir, 'header-right.png'), footer: resolve(dir, 'footer.png') };
+  return Object.values(files).every((f) => existsSync(f)) ? files : null;
+}

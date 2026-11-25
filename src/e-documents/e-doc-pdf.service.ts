@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import PDFDocument from 'pdfkit';
 import * as QRCode from 'qrcode';
 import { Block, parseBlocks } from './html';
-import { BRAND, logoPath } from '../common/brand';
+import { BRAND, letterhead, logoPath } from '../common/brand';
 
 export interface PdfSigner {
   order: number; role: 'sign' | 'paraf'; status: string; name: string; position: string | null;
@@ -18,6 +18,20 @@ export interface PdfInput {
 }
 
 const FONT = { r: 'Helvetica', b: 'Helvetica-Bold', i: 'Helvetica-Oblique', bi: 'Helvetica-BoldOblique' };
+
+/**
+ * Tata letak kop surat resmi (dalam pt, A4 595×842) — mengikuti template Word "Kop Surat USG":
+ * logo Umira kiri atas, logo ISO kanan atas, footer alamat kantor selebar halaman di dasar halaman.
+ */
+const KOP = {
+  left: { x: 24, y: 23, w: 151, h: 46.9 },
+  right: { x: 431.9, y: 21, w: 136.5, h: 45.5 },
+  footerH: 141.75, // 595.28 × 476/1999
+  footerBlank: 49, // ±35% bagian atas gambar footer berupa ruang kosong → boleh dipakai isi
+  // tinggi area footer yang benar-benar terisi gambar
+  get footerUsed() { return this.footerH - this.footerBlank; },
+  top: 92, // isi dimulai di bawah kop
+};
 export const fmtLongDate = (d: Date) => d.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
 const fmtDateTime = (d: Date) => d.toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
@@ -50,9 +64,12 @@ export class EDocPdfService {
     const qr = new Map<number, Buffer>();
     for (const s of input.signers) if (s.token && s.status === 'signed') qr.set(s.order, await this.qrPng(s.token));
 
+    const kop = letterhead();
     return new Promise<Buffer>((resolve, reject) => {
       const doc = new PDFDocument({
-        size: 'A4', margins: { top: 48, bottom: 70, left: 64, right: 64 }, bufferPages: true,
+        size: 'A4', bufferPages: true,
+        // kop resmi: sisakan ruang untuk header gambar & footer alamat (+ catatan verifikasi di atasnya)
+        margins: kop ? { top: KOP.top, bottom: KOP.footerUsed + 34, left: 64, right: 64 } : { top: 48, bottom: 70, left: 64, right: 64 },
         info: { Title: input.title, Subject: input.subject ?? input.title, Creator: 'Digital Office', Keywords: input.number ?? '' },
       });
       const chunks: Buffer[] = [];
@@ -65,9 +82,15 @@ export class EDocPdfService {
       const ink = '#111827';
       const date = input.docDate ?? new Date();
 
-      // ── Kop surat: logo Umira kiri, identitas organisasi, garis teal + tembaga ──
+      // ── Kop surat ──
+      // kop resmi (gambar) digambar di setiap halaman pada tahap akhir; di sini hanya kop sederhana sebagai cadangan
       const org = this.org;
-      const logo = logoPath();
+      const logo = kop ? null : logoPath();
+      if (kop) {
+        doc.y = KOP.top;
+        if (input.departmentName) doc.fillColor('#4B5563').font(FONT.r).fontSize(9).text(input.departmentName, L, doc.y, { width: W, align: 'right' });
+        doc.y = KOP.top + 14;
+      } else {
       const logoW = logo ? 150 : 0;
       if (logo) doc.image(logo, L, 46, { width: logoW });
       const tx = L + (logo ? logoW + 16 : 0);
@@ -81,6 +104,7 @@ export class EDocPdfService {
       doc.moveTo(L, ky).lineTo(L + W, ky).lineWidth(2.2).strokeColor(BRAND.teal).stroke();
       doc.moveTo(L, ky + 3.4).lineTo(L + W, ky + 3.4).lineWidth(0.8).strokeColor(BRAND.copper).stroke();
       doc.y = ky + 18;
+      }
       doc.x = L;
       doc.fillColor(ink);
 
@@ -180,8 +204,14 @@ export class EDocPdfService {
             .restore();
           doc.opacity(1);
         }
-        const fy = doc.page.height - 52;
-        doc.moveTo(L, fy).lineTo(L + W, fy).lineWidth(0.5).strokeColor('#D1D5DB').stroke();
+        if (kop) {
+          doc.image(kop.left, KOP.left.x, KOP.left.y, { width: KOP.left.w, height: KOP.left.h });
+          doc.image(kop.right, KOP.right.x, KOP.right.y, { width: KOP.right.w, height: KOP.right.h });
+          doc.image(kop.footer, 0, doc.page.height - KOP.footerH, { width: doc.page.width, height: KOP.footerH });
+        }
+        // catatan verifikasi: di atas footer alamat (kop resmi) atau di dasar halaman (kop sederhana)
+        const fy = kop ? doc.page.height - KOP.footerUsed - 24 : doc.page.height - 52;
+        if (!kop) doc.moveTo(L, fy).lineTo(L + W, fy).lineWidth(0.5).strokeColor('#D1D5DB').stroke();
         const note = input.draft
           ? 'DRAF — dokumen belum ditandatangani lengkap dan belum berlaku.'
           : `Dokumen ini ditandatangani secara elektronik. Pindai QR code atau buka ${appUrl}/verify untuk memeriksa keasliannya.`;
