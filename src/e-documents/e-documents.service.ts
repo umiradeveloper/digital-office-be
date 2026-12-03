@@ -76,7 +76,7 @@ export class EDocumentsService implements OnModuleInit, ApprovalHook {
     this.naskahType().catch((e) => this.logger.warn(`Gagal menyiapkan tipe request Naskah Dinas: ${(e as Error).message}`));
   }
 
-  /** Tipe request "Naskah Dinas" (+ alur approval bawaan saat pertama kali dibuat). */
+  /** Tipe request "Naskah Dinas" (dibuat bila belum ada; alur approval-nya diatur admin). */
   async naskahType() {
     const existing = await this.prisma.requestType.findUnique({ where: { code: NASKAH_TYPE_CODE } });
     if (existing) {
@@ -91,25 +91,9 @@ export class EDocumentsService implements OnModuleInit, ApprovalHook {
         description: 'Persetujuan, paraf & tanda tangan QR naskah dinas — dibuat dari menu Naskah dinas',
       },
     });
-    const hasFlow = await this.prisma.approvalFlow.count({ where: { triggerTypeId: type.id, deletedAt: null } });
-    if (!hasFlow) {
-      const direktur = await this.prisma.role.findFirst({ where: { name: 'Direktur', deletedAt: null } });
-      let code = 'NASKAH-DINAS';
-      if (await this.prisma.approvalFlow.findUnique({ where: { code } })) code = `NASKAH-DINAS-${Date.now() % 100000}`;
-      await this.prisma.approvalFlow.create({
-        data: {
-          name: 'Naskah Dinas', code, triggerTypeId: type.id, status: 'active', rejectAction: 'revise',
-          description: 'Level awal = paraf, level terakhir = tanda tangan. Ubah sesuai kebutuhan.',
-          levels: {
-            create: [
-              { levelOrder: 1, name: 'Paraf — Kepala Unit', approverType: 'dept_head', slaHours: 24 },
-              ...(direktur ? [{ levelOrder: 2, name: 'Tanda tangan — Direktur', approverType: 'role' as const, approverRoleId: direktur.id, sameDeptOnly: false, slaHours: 48 }] : []),
-            ],
-          },
-        },
-      });
-      this.logger.log('Tipe request & alur approval "Naskah Dinas" dibuat');
-    }
+    // alur approval Naskah Dinas TIDAK dibuat otomatis — admin membuatnya di Administrasi → Alur approval
+    // (pilih tipe request "Naskah Dinas"; level awal = paraf, level terakhir = tanda tangan)
+    this.logger.log('Tipe request "Naskah Dinas" dibuat — buat alur approval-nya di Administrasi → Alur approval');
     return type;
   }
 
@@ -260,7 +244,7 @@ export class EDocumentsService implements OnModuleInit, ApprovalHook {
     const inst = d.request && !d.request.deletedAt ? d.request.instances[0] : undefined;
     const approval = inst ? await this.approvals.detail(inst.id) : null;
     const current = approval?.status === 'in_progress' ? approval.levels.find((l) => l.state === 'current') : undefined;
-    const myTurn = !!current?.currentApprovers.some((a) => a.id === user.id) && can(user, 'APPROVAL_DECIDE') && d.status === 'signing';
+    const myTurn = !!current?.currentApprovers.some((a) => a.id === user.id && (!!a.viaDelegationFrom || can(user, 'APPROVAL_DECIDE'))) && d.status === 'signing';
     const levelIdx = current ? approval!.levels.indexOf(current) : -1;
     return {
       id: d.id, number: d.number, title: d.title, subject: d.subject, recipient: d.recipient, attachmentNote: d.attachmentNote,

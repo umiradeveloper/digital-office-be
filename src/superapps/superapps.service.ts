@@ -81,7 +81,7 @@ export class SuperappsService implements OnModuleInit, OnModuleDestroy {
       const users = await this.query(`SELECT ${this.userCols} FROM ${this.usersTable} u`);
       const { plans, warnings } = buildPlans(roles, users, { includeVendor: this.includeVendor });
       const stats = await applyPlans(this.prisma, roles, plans, {
-        includeVendor: this.includeVendor, setDeptHeads: true, disableMissing: true,
+        includeVendor: this.includeVendor, disableMissing: true,
       });
       const allWarnings = [...warnings, ...stats.warnings];
       const message = `${stats.total} user (${stats.active} aktif): ${stats.created} baru, ${stats.updated} berubah, ${stats.disabled} dinonaktifkan`;
@@ -151,12 +151,14 @@ export class SuperappsService implements OnModuleInit, OnModuleDestroy {
         reachable = true;
       } catch (e) { reachable = false; error = (e as Error).message; }
     }
-    const [local, localActive] = await Promise.all([
+    const [local, localActive, pendingSetup] = await Promise.all([
       this.prisma.user.count({ where: { externalSource: SOURCE, deletedAt: null } }),
       this.prisma.user.count({ where: { externalSource: SOURCE, deletedAt: null, status: 'active' } }),
+      // akun aktif hasil sinkron yang belum diberi unit oleh admin
+      this.prisma.user.count({ where: { externalSource: SOURCE, deletedAt: null, status: 'active', departmentId: null } }),
     ]);
     return {
-      enabled: this.enabled, reachable, error, sourceUsers, localUsers: local, localActive,
+      enabled: this.enabled, reachable, error, sourceUsers, localUsers: local, localActive, pendingSetup,
       includeVendor: this.includeVendor, syncMinutes: Number(this.config.get('SUPERAPPS_SYNC_MINUTES', '30')),
       running: this.running, last: this.last,
     };

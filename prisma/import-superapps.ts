@@ -7,7 +7,7 @@
  *   npm run import:superapps -- <path/superapps_user_role.sql> [--dry-run] [--include-vendor]
  *
  * Saat API berjalan dengan SUPERAPPS_DATABASE_URL, sinkron juga berjalan otomatis (lihat SuperappsService).
- * Pemetaan role/unit & aturan aktif-nonaktif: src/superapps/superapps-sync.ts
+ * Sinkron hanya data akun (role awal Staff); aturan aktif-nonaktif: src/superapps/superapps-sync.ts
  */
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
@@ -56,7 +56,7 @@ async function main() {
 
   const roles = toRoles(src.roles);
   const { plans, warnings } = buildPlans(roles, src.users, { includeVendor: INCLUDE_VENDOR });
-  console.log('› Ringkasan per jabatan (aktif/total → role Digital Office):');
+  console.log('› Ringkasan per jabatan (aktif/total → role awal):');
   for (const [name, s] of summarize(plans)) console.log(`   ${name.padEnd(28)} ${String(s.active).padStart(3)}/${s.total}  → ${s.base}`);
   warnings.forEach((w) => console.warn('  ! ' + w));
   if (DRY) {
@@ -67,10 +67,11 @@ async function main() {
   const prisma = new PrismaClient();
   try {
     const stats = await applyPlans(prisma, roles, plans, {
-      includeVendor: INCLUDE_VENDOR, setDeptHeads: true, disableMissing: FROM_DB, log: (m) => console.warn('  ! ' + m),
+      includeVendor: INCLUDE_VENDOR, disableMissing: FROM_DB, log: (m) => console.warn('  ! ' + m),
     });
     console.log(`\n✓ Selesai: ${stats.created} baru, ${stats.updated} berubah, ${stats.disabled} dinonaktifkan, ${stats.active} aktif dari ${stats.total}.`);
     console.log('  User login dengan email atau username SuperApps + password SuperApps.');
+    console.log('  Atur unit, role approver, dan kepala unit di Administrasi → Pengguna / Organisasi (filter "Perlu diatur").');
   } finally {
     await prisma.$disconnect();
   }

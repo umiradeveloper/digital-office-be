@@ -1,6 +1,10 @@
 /**
- * Logika sinkronisasi user & role SuperApps → Digital Office.
+ * Logika sinkronisasi akun SuperApps → Digital Office.
  * Dipakai bersama oleh: skrip CLI (prisma/import-superapps.ts) dan SuperappsService (koneksi DB langsung).
+ *
+ * Sinkron HANYA membawa data akun: nama, email, username, telepon, jabatan, kata sandi, dan status aktif.
+ * Hak akses — role (termasuk role approver), unit kerja, kepala unit, Super Admin — DIATUR ADMIN di Digital Office
+ * dan tidak pernah ditimpa sinkron. User baru hanya mendapat role Staff dan belum memiliki unit ("perlu diatur").
  */
 import type { PrismaClient } from '@prisma/client';
 import { APPROVER_LIKE_ROLES, DEFAULT_ROLE_MATRIX, PERMISSIONS, ROLE_NAMES } from '../common/permissions';
@@ -12,12 +16,10 @@ export type Tier = 'it' | 'direksi' | 'manajer' | 'lead' | 'staff' | 'vendor' | 
 export interface SaRole { id: string; name: string; kode: string | null }
 export interface Plan {
   externalId: string; fullName: string; email: string; username: string | null; phone: string | null;
-  passwordHash: string; roleName: string; tier: Tier; dept: string; active: boolean;
+  passwordHash: string; roleName: string; tier: Tier; active: boolean;
 }
 export interface SyncOptions {
   includeVendor?: boolean;
-  /** Isi kepala unit yang masih kosong (hanya untuk sinkron penuh). */
-  setDeptHeads?: boolean;
   /** Nonaktifkan user SuperApps lokal yang tidak ada lagi di sumber (hanya untuk sinkron penuh). */
   disableMissing?: boolean;
   log?: (msg: string) => void;
@@ -87,32 +89,10 @@ export function tierOf(roleName: string): Tier {
   return 'staff';
 }
 
-/** Role dasar Digital Office yang membawa permission. */
-export const BASE_ROLES: Record<Tier, string[]> = {
-  it: [ROLE_NAMES.SUPER_ADMIN],
-  direksi: ['Direktur'],
-  manajer: ['Manajer', ROLE_NAMES.DEPT_ADMIN],
-  lead: ['Team Lead'],
-  staff: [ROLE_NAMES.STAFF],
-  vendor: [ROLE_NAMES.STAFF],
-  kandidat: [ROLE_NAMES.STAFF],
-};
+/** Role yang diberikan ke user BARU hasil sinkron; role lain diatur admin. */
+export const INITIAL_ROLE = ROLE_NAMES.STAFF;
 
-const DEPTS: { code: string; name: string; match: (n: string) => boolean }[] = [
-  { code: 'DIR', name: 'Direksi', match: (n) => ['ceo', 'cfo', 'coo', 'cto', 'cmo'].includes(n) },
-  { code: 'ITS', name: 'Teknologi Informasi', match: (n) => ['admin', 'chief it', 'it engineer'].includes(n) },
-  { code: 'FAT', name: 'Finance, Accounting & Tax', match: (n) => /fat|finance|cost control|checklist pembayaran/.test(n) },
-  { code: 'PROC', name: 'Procurement & SCM', match: (n) => /procurement|scm/.test(n) },
-  { code: 'ENG', name: 'Engineering & Konstruksi', match: (n) => /engineering|construction|project manager|quality surveyor|research/.test(n) },
-  { code: 'BD', name: 'Business Development', match: (n) => /busdev|sam/.test(n) },
-  { code: 'HRGA', name: 'HR & GA', match: (n) => /hr & ga|management trainee|kandidat/.test(n) },
-  { code: 'AST', name: 'Asset & Gudang', match: (n) => /asset|gudang/.test(n) },
-  { code: 'QHSE', name: 'QHSE', match: (n) => /qhse/.test(n) },
-  { code: 'VND', name: 'Vendor & Mitra', match: (n) => n === 'vendor' },
-  { code: 'UMUM', name: 'Umum', match: () => false },
-];
-const deptOf = (roleName: string) => DEPTS.find((d) => d.match(roleName.trim().toLowerCase()))?.code ?? 'UMUM';
-
+/** Prioritas saat satu email dipakai beberapa akun SuperApps (akun internal didahulukan dari vendor/kandidat). */
 const HEAD_RANK: Record<Tier, number> = { direksi: 5, manajer: 4, lead: 3, it: 2, staff: 1, vendor: 0, kandidat: 0 };
 
 const str = (v: string | number | null | undefined) => (v === null || v === undefined ? '' : String(v));
@@ -145,7 +125,7 @@ export function buildPlans(roles: SaRole[], users: SaRow[], opt: SyncOptions = {
     const fullName = tier !== 'vendor' && uname && (isCompanyName || !clean(u.nama)) ? uname : clean(u.nama) || email;
     plans.push({
       externalId: str(u.id_user), fullName, email, username: uname || null, phone: clean(u.no_hp) || null,
-      passwordHash: normalizeHash(hash), roleName, tier, dept: deptOf(roleName), active,
+      passwordHash: normalizeHash(hash), roleName, tier, active,
     });
   }
   // email ganda → pertahankan yang aktif / internal
@@ -174,7 +154,7 @@ export function buildPlans(roles: SaRole[], users: SaRow[], opt: SyncOptions = {
 export function summarize(plans: Plan[]) {
   const summary = new Map<string, { total: number; active: number; base: string }>();
   for (const p of plans) {
-    const s = summary.get(p.roleName) ?? { total: 0, active: 0, base: BASE_ROLES[p.tier].join(' + ') };
+    const s = summary.get(p.roleName) ?? { total: 0, active: 0, base: `${INITIAL_ROLE} (role lain diatur admin)` };
     s.total++; if (p.active) s.active++;
     summary.set(p.roleName, s);
   }
@@ -182,13 +162,13 @@ export function summarize(plans: Plan[]) {
 }
 
 // ───────────────────────── Tulis ke DB Digital Office ─────────────────────────
-type Db = Pick<PrismaClient, 'permission' | 'role' | 'rolePermission' | 'department' | 'user' | 'userRole'>;
+type Db = Pick<PrismaClient, 'permission' | 'role' | 'rolePermission' | 'user' | 'userRole'>;
 
-export async function applyPlans(db: Db, roles: SaRole[], plans: Plan[], opt: SyncOptions = {}): Promise<SyncStats> {
+export async function applyPlans(db: Db, _roles: SaRole[], plans: Plan[], opt: SyncOptions = {}): Promise<SyncStats> {
   const log = opt.log ?? (() => undefined);
   const warnings: string[] = [];
 
-  // permission & role dasar (jaga-jaga jika DB belum di-seed)
+  // katalog permission & role sistem (jaga-jaga jika DB belum di-seed / di-reset)
   const existingPerms = new Set((await db.permission.findMany({ select: { code: true } })).map((p) => p.code));
   const missingPerms = Object.entries(PERMISSIONS).filter(([c]) => !existingPerms.has(c));
   if (missingPerms.length) {
@@ -196,38 +176,17 @@ export async function applyPlans(db: Db, roles: SaRole[], plans: Plan[], opt: Sy
   }
   const perms = new Map((await db.permission.findMany()).map((p) => [p.code, p.id]));
   const roleId = new Map((await db.role.findMany({ where: { deletedAt: null } })).map((r) => [r.name, r.id]));
-  const ensureRole = async (name: string, description: string, codes: string[], isSystem: boolean) => {
-    if (!name || roleId.has(name)) return;
-    const r = await db.role.upsert({ where: { name }, update: { deletedAt: null }, create: { name, description, isSystem } });
-    if (codes.length) {
-      await db.rolePermission.createMany({ data: codes.map((c) => ({ roleId: r.id, permissionId: perms.get(c)! })), skipDuplicates: true });
-    }
+  const ensureRole = async (name: string, description: string, codes: readonly string[]) => {
+    if (roleId.has(name)) return;
+    const r = await db.role.upsert({ where: { name }, update: { deletedAt: null }, create: { name, description, isSystem: true } });
+    await db.rolePermission.createMany({ data: codes.map((c) => ({ roleId: r.id, permissionId: perms.get(c)! })), skipDuplicates: true });
     roleId.set(name, r.id);
   };
-  for (const name of Object.values(ROLE_NAMES)) await ensureRole(name, name, DEFAULT_ROLE_MATRIX[name], true);
-  for (const name of APPROVER_LIKE_ROLES) await ensureRole(name, `Jenjang approval ${name}`, DEFAULT_ROLE_MATRIX[ROLE_NAMES.APPROVER], true);
-  const kodeByName = new Map(roles.map((r) => [r.name, r.kode]));
-  for (const name of new Set(plans.map((p) => p.roleName))) {
-    await ensureRole(name, `Jabatan SuperApps (kode ${kodeByName.get(name) ?? '-'})`, [], false);
-  }
+  for (const name of Object.values(ROLE_NAMES)) await ensureRole(name, name, DEFAULT_ROLE_MATRIX[name]);
+  for (const name of APPROVER_LIKE_ROLES) await ensureRole(name, `Jenjang approval ${name}`, DEFAULT_ROLE_MATRIX[ROLE_NAMES.APPROVER]);
+  const initialRoleId = roleId.get(INITIAL_ROLE)!;
 
-  // unit kerja (hanya yang dipakai)
-  const deptId = new Map<string, bigint>();
-  const dir = await db.department.upsert({ where: { code: 'DIR' }, update: {}, create: { code: 'DIR', name: 'Direksi' } });
-  deptId.set('DIR', dir.id);
-  for (const code of new Set(plans.map((p) => p.dept))) {
-    if (deptId.has(code)) continue;
-    const d = DEPTS.find((x) => x.code === code)!;
-    const row = await db.department.upsert({
-      where: { code }, update: { deletedAt: null },
-      create: { code, name: d.name, parentDeptId: code === 'VND' ? null : dir.id },
-    });
-    deptId.set(code, row.id);
-  }
-
-  // user
   let created = 0, updated = 0, disabled = 0;
-  const userIdByExt = new Map<string, bigint>();
   for (const p of plans) {
     const existing =
       (await db.user.findUnique({ where: { externalId: p.externalId } })) ??
@@ -237,33 +196,29 @@ export async function applyPlans(db: Db, roles: SaRole[], plans: Plan[], opt: Sy
       const clash = await db.user.findUnique({ where: { username } });
       if (clash && clash.id !== existing?.id) { warnings.push(`Username "${username}" sudah dipakai user lain — dilewati`); username = null; }
     }
-    const data = {
+    // hanya data akun; unit, role, dan Super Admin tidak disentuh
+    const account = {
       fullName: p.fullName.slice(0, 150), email: p.email, username, phone: p.phone?.slice(0, 40) ?? null,
-      position: p.roleName.slice(0, 120), departmentId: deptId.get(p.dept) ?? null,
-      passwordHash: p.passwordHash, status: p.active ? ('active' as const) : ('disabled' as const),
-      isSuperAdmin: p.tier === 'it' && p.active, externalId: p.externalId, externalSource: SOURCE, deletedAt: null,
+      position: p.roleName.slice(0, 120), passwordHash: p.passwordHash, status: p.active ? ('active' as const) : ('disabled' as const),
+      externalId: p.externalId, externalSource: SOURCE, deletedAt: null,
     };
-    let id: bigint;
     if (existing) {
       const changed =
-        existing.passwordHash !== data.passwordHash || existing.status !== data.status || existing.fullName !== data.fullName ||
-        existing.email !== data.email || existing.username !== data.username || existing.position !== data.position ||
-        existing.phone !== data.phone || existing.isSuperAdmin !== data.isSuperAdmin || existing.externalId !== data.externalId ||
-        existing.departmentId !== data.departmentId || existing.deletedAt !== null;
+        existing.passwordHash !== account.passwordHash || existing.status !== account.status || existing.fullName !== account.fullName ||
+        existing.email !== account.email || existing.username !== account.username || existing.position !== account.position ||
+        existing.phone !== account.phone || existing.externalId !== account.externalId || existing.deletedAt !== null;
       if (changed) {
         // password berubah / dinonaktifkan → sesi lama dipaksa logout
-        const bump = existing.passwordHash !== data.passwordHash || data.status !== 'active' ? { tokenVersion: { increment: 1 } } : {};
-        await db.user.update({ where: { id: existing.id }, data: { ...data, ...bump } });
+        const bump = existing.passwordHash !== account.passwordHash || account.status !== 'active' ? { tokenVersion: { increment: 1 } } : {};
+        await db.user.update({ where: { id: existing.id }, data: { ...account, ...bump } });
         updated++;
       }
-      id = existing.id;
     } else {
-      id = (await db.user.create({ data })).id;
+      // user baru: hanya role awal (Staff), tanpa unit → muncul sebagai "Perlu diatur" di Admin → Pengguna
+      const u = await db.user.create({ data: { ...account, departmentId: null, isSuperAdmin: false } });
+      await db.userRole.create({ data: { userId: u.id, roleId: initialRoleId } });
       created++;
     }
-    userIdByExt.set(p.externalId, id);
-    const wanted = [...BASE_ROLES[p.tier], p.roleName].map((n) => roleId.get(n)).filter((x): x is bigint => !!x);
-    await db.userRole.createMany({ data: wanted.map((rid) => ({ userId: id, roleId: rid })), skipDuplicates: true });
   }
 
   // user SuperApps yang sudah dihapus di sumber → nonaktif
@@ -274,17 +229,6 @@ export async function applyPlans(db: Db, roles: SaRole[], plans: Plan[], opt: Sy
       data: { status: 'disabled', tokenVersion: { increment: 1 } },
     });
     disabled = r.count;
-  }
-
-  // kepala unit (hanya jika belum diisi)
-  if (opt.setDeptHeads) {
-    for (const [code, id] of deptId) {
-      if (code === 'VND') continue;
-      const dept = await db.department.findUnique({ where: { id } });
-      if (!dept || dept.headUserId) continue;
-      const cand = plans.filter((p) => p.dept === code && p.active).sort((a, b) => HEAD_RANK[b.tier] - HEAD_RANK[a.tier])[0];
-      if (cand && HEAD_RANK[cand.tier] >= 3) await db.department.update({ where: { id }, data: { headUserId: userIdByExt.get(cand.externalId) } });
-    }
   }
 
   warnings.forEach((w) => log(w));

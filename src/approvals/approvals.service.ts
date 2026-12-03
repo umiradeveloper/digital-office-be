@@ -308,10 +308,6 @@ export class ApprovalsService {
   // ─────────────────── Keputusan (FR-APR-04/05/07, BR-02/03/04) ───────────────────
 
   async decide(user: AuthUser, instanceId: bigint, dto: { decision: 'approve' | 'reject' | 'delegate'; comment?: string; toUserId?: string; password?: string }, ip?: string) {
-    if (!can(user, 'APPROVAL_DECIDE')) {
-      await this.audit.log({ actorUserId: user.id, module: 'security', action: 'access_denied', entityType: 'approval_instance', entityId: instanceId, payload: { reason: 'no APPROVAL_DECIDE' }, ip });
-      throw new ForbiddenException('Peran Anda tidak dapat memberikan keputusan approval');
-    }
     const inst = await this.prisma.approvalInstance.findUnique({
       where: { id: instanceId }, include: { flow: true, request: { include: { requester: true, assignee: true } } },
     });
@@ -323,6 +319,11 @@ export class ApprovalsService {
     if (!me || !level) {
       await this.audit.log({ actorUserId: user.id, module: 'security', action: 'access_denied', entityType: 'approval_instance', entityId: instanceId, payload: { reason: 'not current approver', level: inst.currentLevel }, ip });
       throw new ForbiddenException('Anda bukan approver pada level saat ini');
+    }
+    // Delegat bertindak atas nama approver; pengguna lain wajib punya izin APPROVAL_DECIDE.
+    if (!me.onBehalfOf && !can(user, 'APPROVAL_DECIDE')) {
+      await this.audit.log({ actorUserId: user.id, module: 'security', action: 'access_denied', entityType: 'approval_instance', entityId: instanceId, payload: { reason: 'no APPROVAL_DECIDE' }, ip });
+      throw new ForbiddenException('Peran Anda tidak dapat memberikan keputusan approval');
     }
     if (dto.decision === 'reject' && !dto.comment?.trim()) throw new BadRequestException('Alasan penolakan wajib diisi');
 

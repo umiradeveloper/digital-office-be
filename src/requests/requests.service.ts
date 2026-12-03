@@ -262,7 +262,7 @@ export class RequestsService implements OnModuleInit {
     const manage = user.isSuperAdmin || can(user, 'REQUEST_MANAGE');
     const readOnly = !user.isSuperAdmin && !can(user, 'REQUEST_CREATE', 'REQUEST_MANAGE');
     const myTurn = approval?.status === 'in_progress'
-      ? approval.levels.find((l) => l.state === 'current')?.currentApprovers.some((a) => a.id === user.id) ?? false
+      ? approval.levels.find((l) => l.state === 'current')?.currentApprovers.some((a) => a.id === user.id && (!!a.viaDelegationFrom || can(user, 'APPROVAL_DECIDE'))) ?? false
       : false;
     const naskah = r.type.category === NASKAH_CATEGORY;
     const eDocument = r.eDocument && !r.eDocument.deletedAt ? r.eDocument : null;
@@ -281,7 +281,7 @@ export class RequestsService implements OnModuleInit {
         canClose: !readOnly && (isRequester || manage) && !['closed', 'pending_approval', 'draft'].includes(r.status),
         canComment: !readOnly,
         canRemind: !readOnly && ['pending_approval', 'submitted', 'in_progress'].includes(r.status),
-        canDecide: myTurn && can(user, 'APPROVAL_DECIDE'),
+        canDecide: myTurn,
         canDelete: !naskah && !readOnly && isRequester && r.status === 'draft',
       },
     };

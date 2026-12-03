@@ -25,6 +25,8 @@ export class UsersService {
       deletedAt: null,
       departmentId: optBigInt(q.dept),
       status: q.status === 'active' || q.status === 'disabled' ? q.status : undefined,
+      // "perlu diatur": akun hasil sinkron SuperApps yang belum diberi unit oleh admin
+      ...(q.setup === 'pending' ? { externalSource: 'superapps', departmentId: null, status: q.status === 'disabled' ? 'disabled' : 'active' } : {}),
       userRoles: q.role ? { some: { roleId: optBigInt(q.role) } } : undefined,
       OR: q.search
         ? [{ fullName: { contains: q.search } }, { email: { contains: q.search } }, { username: { contains: q.search } }, { position: { contains: q.search } }]
@@ -78,6 +80,10 @@ export class UsersService {
       if (await this.prisma.user.findUnique({ where: { email: dto.email.toLowerCase() } })) throw new ConflictException('Email sudah terdaftar');
     }
     if (id === actor.id && dto.status === 'disabled') throw new BadRequestException('Tidak dapat menonaktifkan akun sendiri');
+    // akun SuperApps: data akun mengikuti SuperApps (akan tertimpa sinkron) → yang dapat diubah hanya unit, role, Super Admin, status
+    if (existing.externalSource === 'superapps') {
+      dto = { ...dto, fullName: undefined, email: undefined, phone: undefined, position: undefined };
+    }
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id },

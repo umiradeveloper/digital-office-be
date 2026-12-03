@@ -14,7 +14,7 @@ import 'dotenv/config';
  *
  * Langkah: (1) konfirmasi, (2) hapus & buat ulang seluruh tabel sesuai prisma/schema.prisma (prisma db push --force-reset),
  * (3) kosongkan STORAGE_DIR, (4) isi dasar sistem atau data uji.
- * Tipe request & alur "Naskah Dinas" dibuat otomatis saat backend start; user SuperApps tersinkron bila SUPERAPPS_DATABASE_URL diisi.
+ * Tipe request "Naskah Dinas" dibuat otomatis saat backend start (alurnya diatur admin); user SuperApps tersinkron bila SUPERAPPS_DATABASE_URL diisi.
  */
 import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
@@ -143,7 +143,7 @@ async function main() {
       console.log(`  Super Admin : ${admin.email}`);
       console.log(`  Kata sandi  : ${admin.password}${admin.generated ? '   ← dibuat acak, catat sekarang (tidak ditampilkan lagi)' : ''}`);
     }
-    console.log('  Restart backend agar tipe & alur "Naskah Dinas" dibuat dan user SuperApps tersinkron (bila SUPERAPPS_DATABASE_URL diisi).');
+    console.log('  Restart backend agar user SuperApps tersinkron (bila SUPERAPPS_DATABASE_URL diisi), lalu atur unit, role approver & alur approval di menu Administrasi.');
   } finally {
     await prisma.$disconnect();
   }
